@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: triomesh-desktop-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  desktop-ci:
+    name: Desktop typecheck, tests, and production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Run unit tests
+        run: npm test
+      - name: Production build
+        run: npm run build
+      - name: Validate Electron shell
+        run: npm run desktop:validate
+
+  engine-contract:
+    name: Validate native engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Configure native engine
+        run: cmake -S engine -B build/engine -DTRIOMESH_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release
+      - name: Build native engine
+        run: cmake --build build/engine --parallel 2
+      - name: Run native engine tests
+        run: ctest --test-dir build/engine --output-on-failure
+      - name: Validate project schema JSON
+        run: python -m json.tool engine/project-format.schema.json > /dev/null

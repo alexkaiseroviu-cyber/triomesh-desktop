@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://triomesh.app/schemas/project-v1.json",
+  "title": "TRIOMESH Project",
+  "type": "object",
+  "required": ["format", "version", "scene"],
+  "properties": {
+    "format": { "const": "triomesh-project" },
+    "version": { "const": 1 },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "modifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "scene": {
+      "type": "object",
+      "required": ["objects"],
+      "properties": {
+        "objects": { "type": "array", "items": { "type": "object" } },
+        "collections": { "type": "array", "items": { "type": "object" } },
+        "assets": { "type": "array", "items": { "type": "object" } }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}
