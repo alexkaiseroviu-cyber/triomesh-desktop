@@ -78,6 +78,16 @@ Desktop saves, autosaves, and exports the shared `triomesh-project` v1 envelope 
 - Exports use the `.triomesh` extension. Import accepts `.triomesh` and `.json`.
 - Legacy desktop files (`{ "schemaVersion": 1, "name", "objects", "selectedId" }`, including earlier local autosaves) still import and are saved back as v1.
 
+## Phase 5 materials, shaders and UVs
+
+- The Materials workspace supports project-level materials, duplication, renaming, deletion, PBR properties, color/RGB/hex editing, object slots, per-face assignments, slot reordering and texture assignment.
+- The shader editor supports validated node creation, movement, duplication, deletion, socket connections and deterministic CPU/GLSL evaluation for Principled, Diffuse, Emission, Transparent, Mix Shader, Image Texture, Noise Texture, Color Ramp, Normal Map, UV Coordinates, Mapping and Material Output.
+- The UV workspace provides seam-aware layers, vertex/edge/face/island selection, transforms, projections, island/boundary/overlap analysis, zoom/pan and texture preview.
+- Project v1 files retain optional desktop fields for modifiers, materials, face assignments, UV layers and relative texture assets. Existing files remain compatible.
+- Electron texture import stores images beside the project in `textures/`; IPC resolution prevents absolute paths, parent traversal and symlink escapes. Browser imports use validated object URLs for local preview.
+
+See `docs/PHASE-5-REPORT.md` for verification evidence and remaining limitations.
+
 ## Remaining work
 
 - Native engine binding (Node native addon or WebAssembly build of `engine/`) and conformance tests against the TypeScript engine.

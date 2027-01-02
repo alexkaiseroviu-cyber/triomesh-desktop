@@ -6,7 +6,8 @@ on:
   pull_request:
     branches: [main]
 
-permissions: write-all
+permissions:
+  contents: read
 
 concurrency:
   group: triomesh-desktop-ci-${{ github.ref }}

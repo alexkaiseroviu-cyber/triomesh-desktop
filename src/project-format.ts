@@ -11,6 +11,9 @@
 // accepted on import and migrated into the in-memory project.
 import { validateMesh, type EditableMesh } from './engine/mesh-core.ts';
 import { validateModifierStack, type ModifierEntry } from './engine/modifiers.ts';
+import { validateMaterial, type MaterialDefinition } from './engine/materials.ts';
+import { validateUvLayer, type UvLayer } from './engine/uv.ts';
+import { validateTextureAsset, type TextureAsset } from './engine/textures.ts';
 
 export type Vector3Tuple = [number, number, number];
 export type PrimitiveKind = 'box' | 'sphere' | 'cone';
@@ -26,11 +29,14 @@ export type Primitive = {
   scale: Vector3Tuple;
   mesh?: EditableMesh;
   modifiers?: ModifierEntry[];
+  materialSlots?: string[];
+  faceMaterials?: Record<number, number>;
+  uvLayers?: UvLayer[];
   /** Stable UUID used in triomesh-project v1 files. Assigned on first export when missing. */
   uid?: string;
 };
 
-export type Project = { name: string; objects: Primitive[]; selectedId: number };
+export type Project = { name: string; objects: Primitive[]; selectedId: number; materials?: MaterialDefinition[]; textures?: TextureAsset[] };
 
 export type Vector3Object = { x: number; y: number; z: number };
 
@@ -45,13 +51,16 @@ export type ProjectFileV1Object = {
   color: string;
   mesh?: EditableMesh;
   modifiers?: ModifierEntry[];
+  materialSlots?: string[];
+  faceMaterials?: Record<number, number>;
+  uvLayers?: UvLayer[];
 };
 
 export type ProjectFileV1 = {
   format: 'triomesh-project';
   version: 1;
   metadata: { name: string; selectedObjectID?: string; createdAt?: string; modifiedAt?: string };
-  scene: { objects: ProjectFileV1Object[] };
+  scene: { objects: ProjectFileV1Object[]; materials?: MaterialDefinition[]; textures?: TextureAsset[] };
 };
 
 export const PROJECT_FORMAT = 'triomesh-project';
@@ -84,6 +93,36 @@ function isEditableMesh(value: unknown): value is EditableMesh {
 function isModifierStack(value: unknown): value is ModifierEntry[] {
   if (!Array.isArray(value)) return false;
   try { validateModifierStack(value as ModifierEntry[]); return true; } catch { return false; }
+}
+
+function isMaterialSlots(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 64 && value.every(id => isUuid(id)) && new Set(value).size === value.length;
+}
+
+function isFaceMaterials(value: unknown): value is Record<number, number> {
+  if (!isRecord(value)) return false;
+  return Object.entries(value).every(([faceId, slot]) => Number.isSafeInteger(Number(faceId)) && Number(faceId) > 0 && Number.isInteger(slot) && Number(slot) >= 0);
+}
+
+function isMaterialArray(value: unknown): value is MaterialDefinition[] {
+  if (!Array.isArray(value) || value.length > 256) return false;
+  try {
+    for (const material of value) validateMaterial(material);
+    return new Set(value.map(material => material.id)).size === value.length;
+  } catch { return false; }
+}
+
+function isUvLayers(value: unknown): value is UvLayer[] {
+  if (!Array.isArray(value) || value.length > 16) return false;
+  try { for (const layer of value) validateUvLayer(layer); return true; } catch { return false; }
+}
+
+function isTextureArray(value: unknown): value is TextureAsset[] {
+  if (!Array.isArray(value) || value.length > 512) return false;
+  try {
+    for (const asset of value) validateTextureAsset(asset);
+    return new Set(value.map(asset => asset.id)).size === value.length;
+  } catch { return false; }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -127,7 +166,10 @@ function isLegacyPrimitive(value: unknown): value is LegacyPrimitive {
     typeof value.visible === 'boolean' && typeof value.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.color) &&
     isVector3Tuple(value.position) && isVector3Tuple(value.rotation) && isVector3Tuple(value.scale) &&
     (value.mesh === undefined || isEditableMesh(value.mesh)) &&
-    (value.modifiers === undefined || isModifierStack(value.modifiers));
+    (value.modifiers === undefined || isModifierStack(value.modifiers)) &&
+    (value.materialSlots === undefined || isMaterialSlots(value.materialSlots)) &&
+    (value.faceMaterials === undefined || isFaceMaterials(value.faceMaterials)) &&
+    (value.uvLayers === undefined || isUvLayers(value.uvLayers));
 }
 
 export function isLegacyProject(value: unknown): value is LegacyProject {
@@ -188,8 +230,13 @@ export function serializeProjectV1(project: Project, now: Date = new Date()): { 
         };
         if (object.mesh) out.mesh = object.mesh;
         if (object.modifiers) out.modifiers = object.modifiers;
+        if (object.materialSlots) out.materialSlots = object.materialSlots;
+        if (object.faceMaterials) out.faceMaterials = object.faceMaterials;
+        if (object.uvLayers) out.uvLayers = object.uvLayers;
         return out;
       }),
+      ...(project.materials?.length ? { materials: project.materials } : {}),
+      ...(project.textures?.length ? { textures: project.textures } : {}),
     },
   };
   return { file, objects };
@@ -207,6 +254,13 @@ function parseV1(value: Record<string, unknown>): Project {
   const scene = value.scene as Record<string, unknown>;
   const rawObjects = scene.objects as unknown[];
   if (rawObjects.length > 10_000) throw new Error('Project exceeds the supported object limit');
+  const rawMaterials = scene.materials ?? [];
+  if (!isMaterialArray(rawMaterials)) throw new Error('Invalid materials');
+  const rawTextures = scene.textures ?? [];
+  if (!isTextureArray(rawTextures)) throw new Error('Invalid texture assets');
+  const materials = rawMaterials;
+  const textures = rawTextures;
+  const materialIds = new Set(materials.map(material => material.id));
   const seen = new Set<string>();
   const objects: Primitive[] = rawObjects.map((raw, index) => {
     if (!isRecord(raw)) throw new Error('Invalid object');
@@ -225,6 +279,17 @@ function parseV1(value: Record<string, unknown>): Project {
     }
     if (raw.mesh !== undefined && !isEditableMesh(raw.mesh)) throw new Error('Invalid mesh');
     if (raw.modifiers !== undefined && !isModifierStack(raw.modifiers)) throw new Error('Invalid modifier stack');
+    if (raw.materialSlots !== undefined && !isMaterialSlots(raw.materialSlots)) throw new Error('Invalid material slots');
+    if (raw.faceMaterials !== undefined && !isFaceMaterials(raw.faceMaterials)) throw new Error('Invalid face material assignments');
+    if (raw.uvLayers !== undefined && !isUvLayers(raw.uvLayers)) throw new Error('Invalid UV layers');
+    const slots = (raw.materialSlots ?? []) as string[];
+    if (slots.some(id => !materialIds.has(id.toUpperCase()))) throw new Error('Material slot references an unknown material');
+    const assignments = Object.entries((raw.faceMaterials ?? {}) as Record<string, unknown>);
+    if (assignments.some(([, slot]) => typeof slot !== 'number' || slot >= slots.length)) throw new Error('Face material slot is out of range');
+    if (raw.mesh !== undefined && isEditableMesh(raw.mesh)) {
+      const faceIds = new Set(raw.mesh.faceIds ?? raw.mesh.faces.map((_face, index) => index));
+      if (assignments.some(([faceId]) => !faceIds.has(Number(faceId)))) throw new Error('Face material assignment references an unknown face');
+    }
     const object: Primitive = {
       id: index + 1,
       uid,
@@ -238,13 +303,16 @@ function parseV1(value: Record<string, unknown>): Project {
     };
     if (raw.mesh !== undefined) object.mesh = raw.mesh as EditableMesh;
     if (raw.modifiers !== undefined) object.modifiers = raw.modifiers as ModifierEntry[];
+    if (raw.materialSlots !== undefined) object.materialSlots = slots.map(id => id.toUpperCase());
+    if (raw.faceMaterials !== undefined) object.faceMaterials = Object.fromEntries(assignments.map(([faceId, slot]) => [Number(faceId), slot as number]));
+    if (raw.uvLayers !== undefined) object.uvLayers = raw.uvLayers as UvLayer[];
     return object;
   });
   const metadata = isRecord(value.metadata) ? value.metadata : {};
   const selectedUid = isUuid(metadata.selectedObjectID) ? metadata.selectedObjectID.toUpperCase() : undefined;
   const selected = selectedUid ? objects.find(object => object.uid === selectedUid) : undefined;
   const name = typeof metadata.name === 'string' && metadata.name.trim().length > 0 ? metadata.name : 'Imported Project';
-  return { name, objects, selectedId: selected?.id ?? objects[0]?.id ?? 0 };
+  return { name, objects, selectedId: selected?.id ?? objects[0]?.id ?? 0, materials, textures };
 }
 
 export type ParsedProject = { project: Project; source: 'v1' | 'legacy' };
