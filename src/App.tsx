@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createCubeMesh, extrudeFace, insetFace, bevelFace, buildTopology, type EditableMesh } from './engine/mesh-core';
 import { triangulateConcaveMesh } from './engine/mesh-editing';
+import { createModifier, evaluateModifierStack, updateModifier, type ModifierType } from './engine/modifiers';
 import * as THREE from 'three';
 import { emitFeedback, readFeedbackPreferences, saveFeedbackPreferences, type FeedbackPreferences } from './feedback';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -167,12 +168,13 @@ function Viewport({ objects, onSelect, selectedId, tool, snapEnabled, onTransfor
     }
     objects.forEach(object => {
       let mesh = current.meshes.get(object.id);
+      const evaluatedMesh = object.mesh && !editMode && object.modifiers?.length ? evaluateModifierStack(object.mesh, object.modifiers).mesh : object.mesh;
       if (!mesh) {
-        const geometry = object.mesh ? editableGeometry(object.mesh) : object.kind === 'sphere' ? new THREE.SphereGeometry(0.8, 48, 32) : object.kind === 'cone' ? new THREE.ConeGeometry(0.8, 1.5, 48) : new THREE.BoxGeometry(1.5, 1.5, 1.5);
+        const geometry = evaluatedMesh ? editableGeometry(evaluatedMesh) : object.kind === 'sphere' ? new THREE.SphereGeometry(0.8, 48, 32) : object.kind === 'cone' ? new THREE.ConeGeometry(0.8, 1.5, 48) : new THREE.BoxGeometry(1.5, 1.5, 1.5);
         mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: object.color, roughness: 0.42, metalness: 0.18 }));
         mesh.castShadow = true; mesh.userData.id = object.id; current.scene.add(mesh); current.meshes.set(object.id, mesh);
       }
-      if (object.mesh && mesh.geometry.userData.meshSignature !== JSON.stringify(object.mesh)) { mesh.geometry.dispose(); mesh.geometry = editableGeometry(object.mesh); }
+      if (evaluatedMesh && mesh.geometry.userData.meshSignature !== JSON.stringify(evaluatedMesh)) { mesh.geometry.dispose(); mesh.geometry = editableGeometry(evaluatedMesh); }
       mesh.visible = object.visible;
       mesh.position.set(...object.position); mesh.rotation.set(...object.rotation); mesh.scale.set(...object.scale);
       const material = mesh.material as THREE.MeshStandardMaterial;
@@ -272,6 +274,7 @@ export default function App() {
   const [outlinerQuery, setOutlinerQuery] = useState('');
   const [showOutliner, setShowOutliner] = useState(true);
   const [showInspector, setShowInspector] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<'properties' | 'modifiers'>('properties');
   const [mobilePanel, setMobilePanel] = useState<'none' | 'scene' | 'properties'>('none');
   const [saveState, setSaveState] = useState('All changes saved');
   const [feedbackSettings, setFeedbackSettings] = useState<FeedbackPreferences>(() => readFeedbackPreferences());
@@ -328,6 +331,49 @@ export default function App() {
       setObjects(items => items.map(item => item.id === selected.id ? { ...item, mesh: nextMesh } : item));
       setSelectedFace(nextMesh.faces.length - 1); setSaveState(operation === 'extrude' ? 'Face extruded' : operation === 'inset' ? 'Face inset' : 'Face beveled'); emitFeedback('confirm');
     } catch { setSaveState('Mesh operation failed — invalid face topology'); emitFeedback('error'); }
+  };
+
+  const addModifier = (type: ModifierType) => {
+    if (!selected) return;
+    const baseMesh = selected.mesh ?? (selected.kind === 'box' ? createCubeMesh(1.5) : undefined);
+    if (!baseMesh) { setSaveState('Modifiers require an editable mesh'); return; }
+    recordHistory();
+    setObjects(items => items.map(item => item.id === selected.id ? {
+      ...item, mesh: item.mesh ?? baseMesh, modifiers: [...(item.modifiers ?? []), createModifier(type)],
+    } : item));
+    setInspectorTab('modifiers');
+    setSaveState('Modifier added');
+  };
+  const patchModifier = (id: string, patch: Parameters<typeof updateModifier>[1]) => {
+    if (!selected) return;
+    recordHistory();
+    setObjects(items => items.map(item => item.id === selected.id ? {
+      ...item, modifiers: (item.modifiers ?? []).map(entry => entry.id === id ? updateModifier(entry, patch) : entry),
+    } : item));
+  };
+  const removeModifier = (id: string) => {
+    if (!selected) return;
+    recordHistory();
+    setObjects(items => items.map(item => item.id === selected.id ? { ...item, modifiers: (item.modifiers ?? []).filter(entry => entry.id !== id) } : item));
+  };
+  const moveModifier = (id: string, direction: -1 | 1) => {
+    if (!selected) return;
+    const modifiers = [...(selected.modifiers ?? [])];
+    const index = modifiers.findIndex(entry => entry.id === id);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= modifiers.length) return;
+    [modifiers[index], modifiers[target]] = [modifiers[target], modifiers[index]];
+    recordHistory();
+    setObjects(items => items.map(item => item.id === selected.id ? { ...item, modifiers } : item));
+  };
+  const applyAllModifiers = () => {
+    if (!selected?.mesh || !selected.modifiers?.length) return;
+    try {
+      recordHistory();
+      const result = evaluateModifierStack(selected.mesh, selected.modifiers);
+      setObjects(items => items.map(item => item.id === selected.id ? { ...item, mesh: result.mesh, modifiers: [] } : item));
+      setSaveState('Modifier stack applied');
+    } catch { setSaveState('Modifier evaluation failed — invalid stack'); }
   };
 
   const handleTransform = useCallback((id: number, position: Vector3Tuple, rotation: Vector3Tuple, scale: Vector3Tuple) => {
@@ -439,11 +485,26 @@ export default function App() {
       </aside>
       {showOutliner && <aside className="outliner panel"><div className="panel-heading"><div><Layers3 size={15}/><span>SCENE HIERARCHY</span></div><button className="small-icon" onClick={()=>addObject('box')}><Plus size={15}/></button></div><label className="outliner-search"><Search size={13}/><input type="search" aria-label="Search scene objects" placeholder="Search objects" value={outlinerQuery} onChange={event=>setOutlinerQuery(event.target.value)}/></label><div className="tree-group"><div className="tree-group-label"><ChevronDown size={13}/> SCENE COLLECTION</div>{objects.filter(object=>object.name.toLowerCase().includes(outlinerQuery.trim().toLowerCase())).map(object=><div key={object.id} className={selectedId===object.id?'object-row selected':'object-row'} onClick={()=>{setSelectedId(object.id);emitFeedback('selection');}}><span className="tree-indent"/>{object.kind==='sphere'?<Circle size={14}/>:object.kind==='cone'?<Cone size={14}/>:<Cuboid size={14}/>}<span className="object-name">{object.name}</span><button className="visibility-button" onClick={event=>{event.stopPropagation();updateObject(object.id,{visible:!object.visible});}}>{object.visible?<Eye size={13}/>:<EyeOff size={13}/>}</button></div>)}</div><div className="outliner-footer">{objects.length} OBJECT{objects.length===1?'':'S'} <span>·</span> 1 COLLECTION</div></aside>}
       <section className="viewport-region"><div className="viewport-toolbar"><div className="tool-context"><span className="context-icon"><MousePointer2 size={14}/></span><span>{tool}</span><span className="context-divider"/><span className="context-muted">Global</span></div><div className="viewport-actions">{editMode&&<><button className={elementMode==='vertex'?'viewport-action active':'viewport-action'} onClick={()=>{setElementMode('vertex');setSelectedElementId(null);}}>Vertex</button><button className={elementMode==='edge'?'viewport-action active':'viewport-action'} onClick={()=>{setElementMode('edge');setSelectedElementId(null);}}>Edge</button><button className={elementMode==='face'?'viewport-action active':'viewport-action'} onClick={()=>{setElementMode('face');setSelectedElementId(null);}}>Face</button>{elementMode==='face'&&<><button className="viewport-action active" onClick={()=>applyFaceOperation('extrude')}>Extrude</button><button className="viewport-action active" onClick={()=>applyFaceOperation('inset')}>Inset</button><button className="viewport-action active" onClick={()=>applyFaceOperation('bevel')}>Bevel</button></> }</>}<button className="viewport-action active" disabled title="Viewport shading modes are coming soon" aria-disabled="true"><Square size={14}/></button><button className="viewport-action" disabled title="Viewport grid display is coming soon" aria-disabled="true"><Grid3X3 size={14}/></button><button className="viewport-action" disabled title="Camera view is coming soon" aria-disabled="true"><Camera size={14}/></button></div></div><Viewport objects={objects} selectedId={selectedId} onSelect={setSelectedId} tool={tool} snapEnabled={snapEnabled} onTransform={handleTransform} onTransformStart={startTransform} onTransformEnd={endTransform} editMode={editMode} selectedFace={selectedFace} onSelectFace={setSelectedFace} elementMode={elementMode} selectedElementId={selectedElementId} onSelectElement={setSelectedElementId}/><div className="viewport-status"><button className="mode-switch" onClick={()=>editMode?setEditMode(false):ensureEditableMesh()}>{editMode?'EDIT MODE · Return to Object':'OBJECT MODE · Enter Edit'}</button>{editMode&&<><span className="status-sep">/</span><span>{elementMode.toUpperCase()} {selectedElementId===null?'—':'#'+selectedElementId}</span></>}<span className="status-sep">/</span><span>{objects.length} OBJECT{objects.length===1?'':'S'}</span><span className="status-spacer"/><span>TRIOMESH ENGINE <b>0.2.0</b></span></div></section>
-      {showInspector && <aside className="inspector panel"><div className="inspector-tabs"><span className="inspector-tab active" aria-current="page"><SlidersHorizontal size={14}/> Properties</span><button className="inspector-tab" disabled title="Modifier stack is coming soon" aria-disabled="true"><Layers3 size={14}/> Modifiers</button></div><div className="inspector-content">
+      {showInspector && <aside className="inspector panel"><div className="inspector-tabs"><button className={inspectorTab==='properties'?'inspector-tab active':'inspector-tab'} onClick={()=>setInspectorTab('properties')} aria-current={inspectorTab==='properties'?'page':undefined}><SlidersHorizontal size={14}/> Properties</button><button className={inspectorTab==='modifiers'?'inspector-tab active':'inspector-tab'} onClick={()=>setInspectorTab('modifiers')} aria-current={inspectorTab==='modifiers'?'page':undefined}><Layers3 size={14}/> Modifiers</button></div><div className="inspector-content">
         <div className="selected-object"><div className="selected-object-icon"><Cuboid size={18}/></div><div><strong>{selected?.name ?? 'No object'}</strong><span>Mesh Object</span></div><button className="small-icon" onClick={()=>{if(!selected)return;recordHistory();applyObjects(objects.filter(object=>object.id!==selected.id),objects.find(object=>object.id!==selected.id)?.id ?? 0);emitFeedback('delete');}} title="Delete selected object"><Menu size={15}/></button></div>
-        {selected && <><section className="property-section"><div className="section-title"><ChevronDown size={13}/> TRANSFORM</div>
+        {selected && inspectorTab==='properties' && <><section className="property-section"><div className="section-title"><ChevronDown size={13}/> TRANSFORM</div>
           {([{key:'position',label:'Location',unit:''},{key:'rotation',label:'Rotation',unit:'°'},{key:'scale',label:'Scale',unit:''}] as const).map(({key,label})=><div className="property-row" key={key}><label>{label}</label><div className="triple-input">{selected[key].map((value,axis)=><span key={axis}><i>{'XYZ'[axis]}</i><input type="number" step={key==='rotation'?1:0.1} value={key==='rotation'?(value*180/Math.PI).toFixed(1):value.toFixed(3)} onChange={event=>updateVector(key,axis,key==='rotation'?Number(event.target.value)*Math.PI/180:Number(event.target.value))}/></span>)}</div></div>)}
         </section><section className="property-section"><div className="section-title"><ChevronDown size={13}/> DISPLAY</div><div className="property-row"><label>Viewport color</label><input className="color-input" type="color" value={selected.color} onChange={event=>updateSelected({color:event.target.value})}/></div><div className="property-row"><label>Visibility</label><button className={selected.visible?'toggle on':'toggle'} onClick={()=>updateSelected({visible:!selected.visible})}><span/></button></div></section><section className="property-section"><div className="section-title"><ChevronDown size={13}/> OBJECT DATA</div><div className="data-line"><span>Type</span><b>{selected.kind.toUpperCase()}</b></div><div className="data-line"><span>Scale mode</span><b>LOCAL VALUES</b></div></section></>}
+        {selected && inspectorTab==='modifiers' && <section className="property-section modifier-section">
+          <div className="section-title"><ChevronDown size={13}/> MODIFIER STACK</div>
+          <div className="modifier-add">{([['subdivision','Subdivision'],['bevel','Bevel'],['solidify','Solidify'],['mirror','Mirror'],['array','Array']] as const).map(([type,label])=><button key={type} onClick={()=>addModifier(type)}>{label}</button>)}</div>
+          {!selected.modifiers?.length && <p className="empty-state">No modifiers. Add one to evaluate it in the viewport.</p>}
+          {(selected.modifiers ?? []).map((entry,index)=><div className="modifier-row" key={entry.id}>
+            <div className="modifier-row-head"><strong>{entry.name}</strong><span><button onClick={()=>moveModifier(entry.id,-1)} disabled={index===0} title="Move modifier up">↑</button><button onClick={()=>moveModifier(entry.id,1)} disabled={index===(selected.modifiers?.length??0)-1} title="Move modifier down">↓</button><button onClick={()=>removeModifier(entry.id)} title="Remove modifier">×</button></span></div>
+            <label className="modifier-check"><input type="checkbox" checked={entry.enabled} onChange={event=>patchModifier(entry.id,{enabled:event.target.checked})}/> Enabled</label>
+            {entry.type==='subdivision' && <label>Levels<input type="number" min="1" max="4" step="1" value={entry.params.levels??1} onChange={event=>patchModifier(entry.id,{params:{levels:Number(event.target.value)}})}/></label>}
+            {entry.type==='bevel' && <label>Width<input type="number" min="0.001" max="10" step="0.01" value={entry.params.width??0.05} onChange={event=>patchModifier(entry.id,{params:{width:Number(event.target.value)}})}/></label>}
+            {entry.type==='solidify' && <label>Thickness<input type="number" min="-10" max="10" step="0.01" value={entry.params.thickness??0.1} onChange={event=>patchModifier(entry.id,{params:{thickness:Number(event.target.value)}})}/></label>}
+            {entry.type==='mirror' && <><label>Axis<select value={entry.params.axis??'x'} onChange={event=>patchModifier(entry.id,{params:{axis:event.target.value as 'x'|'y'|'z'}})}><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select></label><label className="modifier-check"><input type="checkbox" checked={entry.params.merge??true} onChange={event=>patchModifier(entry.id,{params:{merge:event.target.checked}})}/> Merge on plane</label></>}
+            {entry.type==='array' && <><label>Count<input type="number" min="1" max="1000" step="1" value={entry.params.count??2} onChange={event=>patchModifier(entry.id,{params:{count:Number(event.target.value)}})}/></label><div className="triple-input">{(entry.params.offset??[1,0,0]).map((value,axis)=><span key={axis}><i>{'XYZ'[axis]}</i><input type="number" step="0.1" value={value} onChange={event=>{const offset=[...(entry.params.offset??[1,0,0])] as Vector3Tuple;offset[axis]=Number(event.target.value);patchModifier(entry.id,{params:{offset}});}}/></span>)}</div></>}
+          </div>)}
+          <button className="apply-modifiers" onClick={applyAllModifiers} disabled={!selected.modifiers?.length}>Apply all modifiers</button>
+        </section>}
       </div></aside>}
     </section>
     <footer className="bottom-bar"><div className="bottom-left"><span className="mode-pill">EDITABLE WORKSPACE</span><span>Scene Collection</span></div><div className="bottom-center"><button onClick={()=>addObject('box')}><Plus size={14}/> Add Cube</button><button onClick={()=>addObject('sphere')}><Circle size={13}/> Sphere</button><button onClick={()=>addObject('cone')}><Cone size={13}/> Cone</button></div><div className="bottom-right"><span>Ready</span><span className="bottom-sep"/><span>30 FPS target</span></div></footer>

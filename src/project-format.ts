@@ -10,6 +10,7 @@
 // Legacy desktop files ({ schemaVersion: 1, name, objects, selectedId }) are still
 // accepted on import and migrated into the in-memory project.
 import { validateMesh, type EditableMesh } from './engine/mesh-core.ts';
+import { validateModifierStack, type ModifierEntry } from './engine/modifiers.ts';
 
 export type Vector3Tuple = [number, number, number];
 export type PrimitiveKind = 'box' | 'sphere' | 'cone';
@@ -24,6 +25,7 @@ export type Primitive = {
   rotation: Vector3Tuple;
   scale: Vector3Tuple;
   mesh?: EditableMesh;
+  modifiers?: ModifierEntry[];
   /** Stable UUID used in triomesh-project v1 files. Assigned on first export when missing. */
   uid?: string;
 };
@@ -42,6 +44,7 @@ export type ProjectFileV1Object = {
   visible: boolean;
   color: string;
   mesh?: EditableMesh;
+  modifiers?: ModifierEntry[];
 };
 
 export type ProjectFileV1 = {
@@ -76,6 +79,11 @@ export function createUuid(): string {
 
 function isEditableMesh(value: unknown): value is EditableMesh {
   try { validateMesh(value as EditableMesh); return true; } catch { return false; }
+}
+
+function isModifierStack(value: unknown): value is ModifierEntry[] {
+  if (!Array.isArray(value)) return false;
+  try { validateModifierStack(value as ModifierEntry[]); return true; } catch { return false; }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -118,7 +126,8 @@ function isLegacyPrimitive(value: unknown): value is LegacyPrimitive {
     isKind(value.kind) &&
     typeof value.visible === 'boolean' && typeof value.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(value.color) &&
     isVector3Tuple(value.position) && isVector3Tuple(value.rotation) && isVector3Tuple(value.scale) &&
-    (value.mesh === undefined || isEditableMesh(value.mesh));
+    (value.mesh === undefined || isEditableMesh(value.mesh)) &&
+    (value.modifiers === undefined || isModifierStack(value.modifiers));
 }
 
 export function isLegacyProject(value: unknown): value is LegacyProject {
@@ -178,6 +187,7 @@ export function serializeProjectV1(project: Project, now: Date = new Date()): { 
           color: object.color,
         };
         if (object.mesh) out.mesh = object.mesh;
+        if (object.modifiers) out.modifiers = object.modifiers;
         return out;
       }),
     },
@@ -214,6 +224,7 @@ function parseV1(value: Record<string, unknown>): Project {
       throw new Error('Scale out of range');
     }
     if (raw.mesh !== undefined && !isEditableMesh(raw.mesh)) throw new Error('Invalid mesh');
+    if (raw.modifiers !== undefined && !isModifierStack(raw.modifiers)) throw new Error('Invalid modifier stack');
     const object: Primitive = {
       id: index + 1,
       uid,
@@ -226,6 +237,7 @@ function parseV1(value: Record<string, unknown>): Project {
       scale: toTuple(scale),
     };
     if (raw.mesh !== undefined) object.mesh = raw.mesh as EditableMesh;
+    if (raw.modifiers !== undefined) object.modifiers = raw.modifiers as ModifierEntry[];
     return object;
   });
   const metadata = isRecord(value.metadata) ? value.metadata : {};

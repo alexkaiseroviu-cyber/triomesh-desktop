@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCubeMesh } from '../src/engine/mesh-core.ts';
+import { createModifier } from '../src/engine/modifiers.ts';
 import {
   ensureObjectUids, isUuid, parseProjectFile, parseProjectText, serializeProjectV1,
 } from '../src/project-format.ts';
@@ -124,6 +125,17 @@ test('invalid files are rejected', () => {
   assert.throws(() => parseProjectFile({ nope: true }));
   assert.throws(() => parseProjectFile({ schemaVersion: 1, name: 'x', objects: [{ id: 1 }], selectedId: 1 }));
   assert.throws(() => parseProjectText('{not json'));
+});
+
+test('modifier stacks round-trip without changing existing project fields', () => {
+  const modifier = { ...createModifier('mirror'), id: '11111111-1111-4111-8111-111111111111' };
+  const source = { ...project, objects: [{ ...project.objects[0], modifiers: [modifier] }, project.objects[1]] };
+  const { file } = serializeProjectV1(source);
+  assert.deepEqual(file.scene.objects[0].modifiers, [modifier]);
+  const parsed = parseProjectText(JSON.stringify(file));
+  assert.deepEqual(parsed.project.objects[0].modifiers, [modifier]);
+  assert.equal(parsed.project.objects[1].modifiers, undefined);
+  assert.throws(() => parseProjectFile({ ...file, scene: { objects: [{ ...file.scene.objects[0], modifiers: [{ ...modifier, params: { axis: 'bad', merge: true } }] }] } }));
 });
 
 test('ensureObjectUids replaces missing or duplicate UUIDs', () => {

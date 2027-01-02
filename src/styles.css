@@ -83,3 +83,21 @@ button:focus-visible,input:focus-visible{outline:2px solid #8B5CF6;outline-offse
 .outliner-search:focus-within{outline:1px solid #8B5CF6}
 
 .avatar{display:grid;place-items:center;flex:0 0 27px}
+
+.modifier-add{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:12px}
+.modifier-add button,.apply-modifiers{height:28px;border:1px solid #3F4045;border-radius:5px;background:#3F4045;color:#D2D3D8;font-size:10px}
+.modifier-add button:hover,.apply-modifiers:hover{background:#8B5CF6;color:#FFFFFF}
+.modifier-row{padding:10px 0;border-top:1px solid #3F4045;display:flex;flex-direction:column;gap:8px}
+.modifier-row-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.modifier-row-head strong{font-size:11px;color:#FFFFFF}
+.modifier-row-head span{display:flex;gap:3px}
+.modifier-row-head button{width:23px;height:23px;border:0;border-radius:4px;background:#3F4045;color:#D2D3D8}
+.modifier-row-head button:disabled{opacity:.3;cursor:not-allowed}
+.modifier-row>label:not(.modifier-check){display:flex;align-items:center;justify-content:space-between;gap:8px;color:#A0A0A2;font-size:10px}
+.modifier-row input[type=number],.modifier-row select{width:90px;height:25px;padding:0 6px;border:1px solid #3F4045;border-radius:4px;background:#3F4045;color:#D2D3D8}
+.modifier-check{display:flex;align-items:center;gap:6px;color:#A0A0A2;font-size:10px}
+.modifier-check input{accent-color:#8B5CF6}
+.modifier-row .triple-input{margin-top:2px}
+.apply-modifiers{width:100%;margin-top:12px}
+.apply-modifiers:disabled{opacity:.35;cursor:not-allowed}
+.empty-state{margin:8px 0;color:#777779;font-size:10px;line-height:1.5}
